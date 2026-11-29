@@ -1,3 +1,4 @@
+#include <cmath>
 #include "PluginEditor.h"
 #include "CassetteBank.h"
 #include "FB01BankExport.h"
@@ -11,7 +12,10 @@ CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p
     addControl("output", "OUTPUT");
     algorithm.addItemList({"Algorithm 1", "Algorithm 2", "Algorithm 3", "Algorithm 4", "Algorithm 5", "Algorithm 6", "Algorithm 7", "Algorithm 8"}, 1);
     addAndMakeVisible(algorithm);
-    algorithmAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.state, "algorithm", algorithm);
+    algorithm.onChange=[this] { editControl(16,algorithm.getSelectedId()-1); };
+    addAndMakeVisible(saveVoice); addAndMakeVisible(revertVoice);
+    saveVoice.onClick=[this] { saveEditedVoice(); };
+    revertVoice.onClick=[this] { CX5MProcessor::EditVoice e; if(processor.getEditVoice(e)) { e.value=e.original; processor.setEditVoice(e); syncVoiceControls(); } };
     bank.addItem("Prototype (v0.3)",1);
     for(int i=0;i<48;++i) {
         juce::String name;
@@ -296,7 +300,7 @@ CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p
                      &nextPatch, &cassette, &settings, &rescanBanks,
                      &previousSource, &nextSource, &copyVoice, &swapUp,
                      &swapDown, &renameSlot, &loadDraft, &newDraft, &saveDraft,
-                     &stopAudition }) {
+                     &stopAudition, &saveVoice, &revertVoice }) {
         b->setColour(juce::TextButton::buttonColourId, button);
         b->setColour(juce::TextButton::buttonOnColourId, teal);
         b->setColour(juce::TextButton::textColourOffId, juce::Colour(0xffeee1c6));
@@ -320,6 +324,7 @@ CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p
         display->setColour(juce::ComboBox::arrowColourId, juce::Colour(0xff081d20));
     }
     setLookAndFeel(&yamahaStyle);
+    syncVoiceControls(); startTimerHz(20);
 }
 void CX5MEditor::addControl(const juce::String& id, const juce::String& name) {
     Control c;
@@ -330,7 +335,8 @@ void CX5MEditor::addControl(const juce::String& id, const juce::String& name) {
     c.label->setColour(juce::Label::textColourId, juce::Colour(0xffeee1c6));
     c.label->setFont(juce::Font(11.f, juce::Font::bold));
     addAndMakeVisible(*c.slider); addAndMakeVisible(*c.label);
-    c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.state, id, *c.slider);
+    if(id=="output") c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.state, id, *c.slider);
+    else { const int index=static_cast<int>(controls.size()); auto* slider=c.slider.get(); slider->onValueChange=[this,index,slider] { editControl(index,slider->getValue()); }; }
     const int decimals = id.startsWith("attack") || id.startsWith("release") ? 3 : 2;
     c.slider->textFromValueFunction = [decimals](double value) {
         return juce::String(value, decimals);
@@ -426,7 +432,7 @@ void CX5MEditor::paint(juce::Graphics& g) {
     }
     drawStripe(g, 19, getHeight() - 13, getWidth() - 38);
 }
-CX5MEditor::~CX5MEditor() { setLookAndFeel(nullptr); processor.stopVoicePreview(); }
+CX5MEditor::~CX5MEditor() { stopTimer(); setLookAndFeel(nullptr); processor.stopVoicePreview(); }
 
 void CX5MEditor::resized() {
     synthTab.setBounds(772, 41, 74, 33);
@@ -449,6 +455,9 @@ void CX5MEditor::resized() {
     modLabel.setBounds(971, 184, 84, 16);
     modDepth.setBounds(974, 202, 80, 28);
 
+    saveVoice.setBounds(780, 261, 140, 24);
+    revertVoice.setBounds(926, 261, 125, 24);
+    if(bankEditorVisible) { saveVoice.setBounds(760, 246, 140, 24); revertVoice.setBounds(906, 246, 125, 24); }
     bankStatus.setBounds(30, 297, 1017, 26);
     cassette.setBounds(30, 331, 234, 30);
     settings.setBounds(272, 331, 94, 30);
@@ -609,6 +618,7 @@ void CX5MEditor::showTab(bool librarian) {
     librarianInfo.setVisible(librarian);
     for (auto& c : controls) { c.slider->setVisible(controlsVisible); c.label->setVisible(controlsVisible); }
     algorithm.setVisible(controlsVisible);
+    saveVoice.setVisible(controlsVisible); revertVoice.setVisible(controlsVisible);
     bank.setVisible(controlsVisible);
     bendRange.setVisible(controlsVisible);
     bendLabel.setVisible(controlsVisible);
@@ -639,7 +649,7 @@ void CX5MEditor::showTab(bool librarian) {
     newDraft.setVisible(edit);
     saveDraft.setVisible(edit);
     editorStatus.setVisible(edit);
-    repaint();
+    resized(); syncVoiceControls(); repaint();
 }
 
 juce::String CX5MEditor::voiceName(const uint8_t* bytes) {
@@ -915,4 +925,74 @@ void CX5MEditor::saveDestinationBank(bool sysex) {
             }
             safe->setEditorStatus((sysex ? juce::String("Exported 48 voices to ") : juce::String("Saved 48 voices to ")) + file.getFileName());
         });
+}
+
+void CX5MEditor::timerCallback() { syncVoiceControls(); }
+void CX5MEditor::syncVoiceControls() {
+    CX5MProcessor::EditVoice e;
+    bool recovered=processor.getEditVoice(e);
+    syncingControls=true;
+    for(int i=0;i<16;++i) {
+        auto& slider=*controls[i].slider;
+        int op=i/4, kind=i%4, o=16+op*8;
+        const juce::String id=juce::String(kind==0?"ratio":kind==1?"level":kind==2?"attack":"release")+juce::String(op+1);
+        if(recovered) {
+            if(kind==0) slider.setRange(0.5,15,0.5);
+            else if(kind==1) slider.setRange(0,1,1.0/127);
+            else slider.setRange(0,kind==2?31:15,1);
+            double value=kind==0 ? ((e.value[o+3]&15)==0 ? 0.5 : (e.value[o+3]&15)) : kind==1 ? (127-(e.value[o]&127))/127.0 : kind==2 ? (e.value[o+4]&31) : (e.value[o+7]&15);
+            if(!slider.isMouseButtonDown()) slider.setValue(value,juce::dontSendNotification);
+        } else {
+            auto* param=processor.state.getParameter(id);
+            const auto range=param->getNormalisableRange();
+            slider.setRange(range.start,range.end,range.interval);
+            if(!slider.isMouseButtonDown()) slider.setValue(processor.state.getRawParameterValue(id)->load(),juce::dontSendNotification);
+        }
+        if(recovered!=recoveredControls) { slider.textFromValueFunction=[kind,recovered](double v) { return juce::String(v,kind>=2?(recovered?0:3):2); }; slider.updateText(); }
+    }
+    algorithm.setSelectedId(1+(recovered ? (e.value[12]&7) : static_cast<int>(processor.state.getRawParameterValue("algorithm")->load())),juce::dontSendNotification);
+    saveVoice.setEnabled(recovered); revertVoice.setEnabled(recovered && e.value!=e.original);
+    recoveredControls=recovered; syncingControls=false;
+}
+void CX5MEditor::editControl(int index,double value) {
+    if(syncingControls) return;
+    CX5MProcessor::EditVoice e;
+    if(processor.getEditVoice(e)) {
+        if(index==16) e.value[12]=(e.value[12]&0xf8)|juce::jlimit(0,7,static_cast<int>(value));
+        else {
+            int o=16+(index/4)*8;
+            switch(index%4) {
+                case 0: e.value[o+3]=(e.value[o+3]&0xf0)|(value<0.75?0:juce::jlimit(1,15,static_cast<int>(std::round(value)))); break;
+                case 1: e.value[o]=(e.value[o]&0x80)|juce::jlimit(0,127,static_cast<int>(std::round((1-value)*127))); break;
+                case 2: e.value[o+4]=(e.value[o+4]&0xe0)|juce::jlimit(0,31,static_cast<int>(std::round(value))); break;
+                case 3: e.value[o+7]=(e.value[o+7]&0xf0)|juce::jlimit(0,15,static_cast<int>(std::round(value))); break;
+            }
+        }
+        processor.setEditVoice(e);
+    } else {
+        const int kind=index%4;
+        const juce::String id=index==16?juce::String("algorithm"):juce::String(kind==0?"ratio":kind==1?"level":kind==2?"attack":"release")+juce::String(index/4+1);
+        auto* param=processor.state.getParameter(id);
+        param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(value)));
+    }
+}
+void CX5MEditor::saveEditedVoice() {
+    CX5MProcessor::EditVoice e; if(!processor.getEditVoice(e)) return;
+    auto* dialog=new juce::AlertWindow("Save edited voice", "Choose a destination slot to replace. Save the bank separately to keep the changes.", juce::MessageBoxIconType::QuestionIcon);
+    juce::StringArray slots;
+    for(int i=0;i<48;++i) slots.add(juce::String(i+1)+"  "+voiceName(draftBank.data()+i*64));
+    dialog->addComboBox("slot",slots,"Destination slot");
+    dialog->getComboBoxComponent("slot")->setSelectedItemIndex(juce::jlimit(0,47,draftList.getSelectedRow()));
+    dialog->addButton("REPLACE",1); dialog->addButton("CANCEL",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<CX5MEditor> safe(this);
+    dialog->enterModalState(true,juce::ModalCallbackFunction::create([safe,dialog,e](int result) {
+        if(safe==nullptr || result!=1) return;
+        int row=dialog->getComboBoxComponent("slot")->getSelectedItemIndex();
+        if(!juce::isPositiveAndBelow(row,48)) return;
+        std::copy(e.value.begin(),e.value.end(),safe->draftBank.begin()+row*64);
+        safe->markDraftDirty(); safe->refreshDraftList();
+        safe->bankEditorVisible=true; safe->showTab(false); safe->scanEditorSources();
+        safe->draftList.selectRow(row); safe->auditionSelectedSlot();
+        safe->setEditorStatus("Edited voice saved to destination slot "+juce::String(row+1)+". Save bank to keep it.");
+    }),true);
 }

@@ -2,7 +2,7 @@
 #include "PluginProcessor.h"
 #include "YamahaLookAndFeel.h"
 #include <vector>
-class CX5MEditor final : public juce::AudioProcessorEditor, private juce::KeyListener {
+class CX5MEditor final : public juce::AudioProcessorEditor, private juce::KeyListener, private juce::Timer {
 public:
     explicit CX5MEditor(CX5MProcessor&);
     ~CX5MEditor() override;
@@ -39,6 +39,12 @@ private:
     void refreshFolderStatus();
     std::unique_ptr<juce::FileChooser> chooser;
     void refreshBankNames();
+    void timerCallback() override;
+    void syncVoiceControls();
+    void editControl(int index, double value);
+    void saveEditedVoice();
+    bool syncingControls=false, recoveredControls=false;
+    juce::TextButton saveVoice{"SAVE VOICE"}, revertVoice{"REVERT"};
     void addControl(const juce::String& id, const juce::String& label);
     juce::TextButton synthTab{"SYNTH"}, librarianTab{"LIBRARIAN"}, editorTab{"BANK EDITOR"};
     juce::StringArray availableBankNames;

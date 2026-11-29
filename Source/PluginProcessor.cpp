@@ -105,7 +105,7 @@ void CX5MProcessor::noteOn(int note,float velocity) {
     for(int op=0;op<4;++op) {
         if(activeBank>0) {
             const size_t pos = static_cast<size_t>((activeBank-1)*64+16+op*8);
-            int base = bankBytes()[pos] & 127;
+            int base = audioVoice[16+op*8] & 127;
             int sensitivity = (bankBytes()[pos+1] >> 4) & 7;
             int tl = juce::jlimit(0,127,base + static_cast<int>((1.f-velocity)*sensitivity*5.f));
             write(static_cast<uint8_t>(0x60+ch+op*8),static_cast<uint8_t>(tl));
@@ -127,6 +127,7 @@ void CX5MProcessor::noteOff(int note) {
 void CX5MProcessor::loadCassetteVoice(int index) {
     const size_t base = static_cast<size_t>((index-1)*64);
     const auto& r = bankBytes();
+    std::copy_n(r.data()+base,64,audioVoice.data());
     // Mute existing notes before changing chip registers.
     for(int ch=0;ch<8;++ch) { write(0x08,static_cast<uint8_t>(ch)); voices[ch] = {}; }
     write(0x18,r[base+8]); // LFO frequency
@@ -159,7 +160,15 @@ void CX5MProcessor::updateParameters() {
     }
     const float depth = state.getRawParameterValue("modDepth")->load();
     if (depth != lastModDepth) { lastModDepth = depth; updateModulation(); }
-    if(activeBank>0) return;
+    if(activeBank>0) {
+        VoiceRecord target{};
+        std::copy_n(bankBytes().data()+(activeBank-1)*64,64,target.data());
+        auto edit=std::atomic_load(&editedVoice);
+        if(edit && edit->revision==seenImportRevision && edit->slot==activeBank && edit->original==target)
+            target=edit->value;
+        applyVoiceEdits(target);
+        return;
+    }
 
     int alg=juce::jlimit(0,7,static_cast<int>(state.getRawParameterValue("algorithm")->load()));
     if(alg!=lastAlgorithm) {for(int ch=0;ch<8;++ch) write(static_cast<uint8_t>(0x20+ch),static_cast<uint8_t>(0xc0|alg));lastAlgorithm=alg;}
@@ -171,16 +180,52 @@ void CX5MProcessor::updateParameters() {
         double attack=state.getRawParameterValue("attack"+s)->load();
         double release=state.getRawParameterValue("release"+s)->load();
         int ar=juce::jlimit(1,31,static_cast<int>(std::round(31-11*std::log1p(attack*10))));
-        int rr=4;
+        int rr=juce::jlimit(0,15,static_cast<int>(std::round(15-5*std::log1p(release*10))));
         for(int ch=0;ch<8;++ch) {
             auto o=static_cast<uint8_t>(ch+op*8);
             if(ratio!=lastRatio[op]) write(static_cast<uint8_t>(0x40+o),static_cast<uint8_t>(ratio));
-            if(level!=lastLevel[op] && voices[ch].note<0) write(static_cast<uint8_t>(0x60+o),static_cast<uint8_t>(level));
+            if(level!=lastLevel[op]) { int tl=voices[ch].note<0 ? level : juce::jlimit(0,127,static_cast<int>(std::round((1.f-state.getRawParameterValue("level"+s)->load()*voices[ch].velocity)*110.f))); write(static_cast<uint8_t>(0x60+o),static_cast<uint8_t>(tl)); }
             if(ar!=lastAttack[op]) write(static_cast<uint8_t>(0x80+o),static_cast<uint8_t>(ar));
             if(rr!=lastRelease[op]) write(static_cast<uint8_t>(0xe0+o),static_cast<uint8_t>(rr));
         }
         lastRatio[op]=ratio;lastLevel[op]=level;lastAttack[op]=ar;lastRelease[op]=rr;
     }
+}
+bool CX5MProcessor::getEditVoice(EditVoice& result) const {
+    if(silentPreview.load()) return false;
+    auto preview=std::atomic_load(&previewBank);
+    auto source=preview ? preview : std::atomic_load(&importedBank);
+    int slot=preview ? 1 : static_cast<int>(state.getRawParameterValue("bank")->load());
+    if(slot<1 || slot>48) return false;
+    result.slot=slot; result.revision=importRevision.load();
+    const auto& bytes=source ? *source : cassetteBank::raw;
+    std::copy_n(bytes.data()+(slot-1)*64,64,result.original.data());
+    result.value=result.original;
+    auto edit=std::atomic_load(&editedVoice);
+    if(edit && edit->slot==slot && edit->revision==result.revision && edit->original==result.original) result.value=edit->value;
+    return true;
+}
+void CX5MProcessor::setEditVoice(const EditVoice& value) {
+    std::shared_ptr<const EditVoice> edit=std::make_shared<EditVoice>(value);
+    std::atomic_store(&editedVoice,edit);
+}
+void CX5MProcessor::applyVoiceEdits(const VoiceRecord& r) {
+    if(r==audioVoice) return;
+    for(int ch=0;ch<8;++ch) {
+        if(r[12]!=audioVoice[12]) write(static_cast<uint8_t>(0x20+ch),r[12]);
+        for(int op=0;op<4;++op) {
+            int o=16+op*8, slot=ch+op*8;
+            if(r[o+3]!=audioVoice[o+3]) write(static_cast<uint8_t>(0x40+slot),r[o+3]&0x7f);
+            if(r[o+4]!=audioVoice[o+4]) write(static_cast<uint8_t>(0x80+slot),r[o+4]&0xdf);
+            if(r[o+7]!=audioVoice[o+7]) write(static_cast<uint8_t>(0xe0+slot),r[o+7]);
+            if(r[o]!=audioVoice[o]) {
+                int sensitivity=(r[o+1]>>4)&7;
+                int tl=(r[o]&127)+(voices[ch].note<0 ? 0 : static_cast<int>((1.f-voices[ch].velocity)*sensitivity*5.f));
+                write(static_cast<uint8_t>(0x60+slot),static_cast<uint8_t>(juce::jlimit(0,127,tl)));
+            }
+        }
+    }
+    audioVoice=r;
 }
 void CX5MProcessor::updateModulation() {
     // YM2151 PMD and per-channel PMS control vibrato. Preserve the cassette

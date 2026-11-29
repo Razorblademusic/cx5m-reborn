@@ -38,7 +38,15 @@ public:
     void previewSilence();
     juce::String getBankDisplayName() const;
 
+public:
+    using VoiceRecord = std::array<uint8_t,64>;
+    struct EditVoice { VoiceRecord original{}, value{}; unsigned revision=0; int slot=0; };
+    bool getEditVoice(EditVoice&) const;
+    void setEditVoice(const EditVoice&);
 private:
+    std::shared_ptr<const EditVoice> editedVoice;
+    VoiceRecord audioVoice{};
+    void applyVoiceEdits(const VoiceRecord&);
     using BankData = std::array<uint8_t, 3072>;
     std::shared_ptr<const BankData> importedBank;
     std::shared_ptr<const BankData> previewBank;
