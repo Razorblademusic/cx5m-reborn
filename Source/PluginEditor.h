@@ -98,7 +98,7 @@ private:
     juce::TextButton previousSource{"<"}, nextSource{">"}, renameSlot{"RENAME SLOT"};
     juce::TextButton auditionSource{"AUDITION SOURCE"}, auditionDraft{"AUDITION SLOT"}, stopAudition{"STOP AUDITION"};
     juce::TextButton swapUp{"MOVE UP"}, swapDown{"MOVE DOWN"};
-    juce::TextButton loadDraft{"LOAD DESTINATION"}, newDraft{"NEW BANK"}, saveDraft{"SAVE BANK .BIN"};
+    juce::TextButton loadDraft{"LOAD DESTINATION"}, newDraft{"NEW BANK"}, saveDraft{"SAVE BANK / SYSEX"};
     std::unique_ptr<juce::FileChooser> draftChooser;
     struct DraftListModel : juce::ListBoxModel {
         CX5MEditor& owner;
@@ -115,6 +115,7 @@ private:
     void stepSourceSelection(int delta);
     void refreshDraftList();
     void renameDestinationVoice(int row);
+    void saveDestinationBank(bool sysex);
     static juce::String voiceName(const uint8_t* bytes);
     static bool readDecodedBank(const juce::File& file, std::array<uint8_t,3072>& dest, juce::String& error);
     void setEditorStatus(const juce::String& message);

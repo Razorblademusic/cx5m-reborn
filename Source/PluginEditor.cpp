@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "CassetteBank.h"
+#include "FB01BankExport.h"
 #include <BinaryData.h>
 CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p) {
     for (int i = 1; i <= 4; ++i) {
@@ -274,26 +275,15 @@ CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p
         else reset(1);
     };
     saveDraft.onClick = [this] {
-        draftChooser = std::make_unique<juce::FileChooser>("Save your custom 48-voice BIN bank",
-                        defaultBankFolder().getChildFile("CX5M-Custom-48.bin"), "*.bin");
+        auto* dialog = new juce::AlertWindow("Save Bank / SysEx", "Choose the destination bank file format.", juce::MessageBoxIconType::NoIcon);
+        dialog->addButton("CX5M .BIN", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton("FB-01 .SYX", 2);
+        dialog->addButton("CANCEL", 0, juce::KeyPress(juce::KeyPress::escapeKey));
         juce::Component::SafePointer<CX5MEditor> safe(this);
-        draftChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                                  | juce::FileBrowserComponent::warnAboutOverwriting,
-            [safe](const juce::FileChooser& fc) {
-                if (safe == nullptr) return;
-                auto file = fc.getResult();
-                if (file == juce::File()) return;
-                file = file.withFileExtension(".bin");
-                if (!file.replaceWithData(safe->draftBank.data(), safe->draftBank.size())) {
-                    safe->setEditorStatus("Could not write BIN file: " + file.getFullPathName()); return;
-                }
-                safe->destinationBankName = file.getFileName();
-                safe->draftDirty = false;
-                safe->updateDestinationLabel();
-                safe->draftDirty = false;
-                safe->updateDestinationLabel();
-                safe->setEditorStatus("Saved 48 voices to " + file.getFileName());
-            });
+        dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe](int result) {
+            if (safe != nullptr && (result == 1 || result == 2))
+                safe->saveDestinationBank(result == 2);
+        }), true);
     };
     refreshDraftList();
     // Do not scan the disk while the plugin editor is being constructed.
@@ -738,7 +728,7 @@ void CX5MEditor::updateAuditionButtons() {
 void CX5MEditor::markDraftDirty() { draftDirty = true; updateDestinationLabel(); }
 void CX5MEditor::updateDestinationLabel() {
     destinationBankLabel.setText("DESTINATION: " + destinationBankName + (draftDirty ? " *" : ""), juce::dontSendNotification);
-    destinationBankLabel.setTooltip("Working destination bank; disk changes occur only after SAVE BANK .BIN.");
+    destinationBankLabel.setTooltip("Working destination bank; disk changes occur only after SAVE BANK / SYSEX.");
 }
 void CX5MEditor::auditionSelectedSource() {
     const int row = sourceVoiceChoice.getSelectedId() - 1;
@@ -866,7 +856,7 @@ void CX5MEditor::renameDestinationVoice(int row) {
                     safe->markDraftDirty();
                     safe->refreshDraftList();
                     if (safe->auditionMode == AuditionMode::slot) safe->auditionSelectedSlot();
-                    safe->setEditorStatus("Renamed destination slot " + juce::String(row + 1) + " to " + input + ". Save BIN to keep changes.");
+                    safe->setEditorStatus("Renamed destination slot " + juce::String(row + 1) + " to " + input + ". Save BIN to keep native changes.");
                 }
             }
             delete dialog;
@@ -879,4 +869,50 @@ void CX5MEditor::renameDestinationVoice(int row) {
 
 void CX5MEditor::DraftListModel::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) {
     owner.renameDestinationVoice(row);
+}
+
+void CX5MEditor::saveDestinationBank(bool sysex) {
+    const juce::String ext = sysex ? ".syx" : ".bin";
+    auto stem = destinationBankName == "Unsaved custom bank" ? juce::String("CX5M-Custom-48") : destinationBankName.upToLastOccurrenceOf(".", false, false);
+    if (stem.isEmpty()) stem = "CX5M-Custom-48";
+    draftChooser = std::make_unique<juce::FileChooser>(
+        sysex ? "Export FB-01 SysEx bank" : "Save CX5M BIN bank",
+        defaultBankFolder().getChildFile(stem + ext), "*" + ext);
+    juce::Component::SafePointer<CX5MEditor> safe(this);
+    draftChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safe, sysex, ext](const juce::FileChooser& fc) {
+            if (safe == nullptr) return;
+            auto file = fc.getResult();
+            if (file == juce::File()) return;
+            if (!file.hasFileExtension(ext)) {
+                if (file.getFileExtension().isNotEmpty()) {
+                    safe->setEditorStatus("Please save using the " + ext + " extension."); return;
+                }
+                file = file.withFileExtension(ext);
+                if (file.exists()) {
+                    safe->setEditorStatus("File exists. Select its full filename to confirm overwrite."); return;
+                }
+            }
+            bool written = false;
+            if (sysex) {
+                std::string name;
+                auto stem = file.getFileNameWithoutExtension();
+                for (int i = 0; i < stem.length() && i < 8; ++i) {
+                    auto c = stem[i];
+                    name += static_cast<char>(c >= 32 && c <= 126 ? c : ' ');
+                }
+                const auto bytes = fb01Export::encode(safe->draftBank, name);
+                written = file.replaceWithData(bytes.data(), bytes.size());
+            } else {
+                written = file.replaceWithData(safe->draftBank.data(), safe->draftBank.size());
+            }
+            if (!written) { safe->setEditorStatus("Could not write file: " + file.getFullPathName()); return; }
+            if (!sysex) {
+                safe->destinationBankName = file.getFileName();
+                safe->draftDirty = false;
+                safe->updateDestinationLabel();
+            }
+            safe->setEditorStatus((sysex ? juce::String("Exported 48 voices to ") : juce::String("Saved 48 voices to ")) + file.getFileName());
+        });
 }
