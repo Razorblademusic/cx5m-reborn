@@ -106,6 +106,7 @@ private:
         int getNumRows() override { return 48; }
         void paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) override;
         void selectedRowsChanged(int row) override;
+        void listBoxItemDoubleClicked(int row, const juce::MouseEvent&) override;
     } draftModel{*this};
     juce::ListBox draftList{"Destination bank", &draftModel};
     void scanEditorSources();
@@ -113,6 +114,7 @@ private:
     void refreshSourceVoices();
     void stepSourceSelection(int delta);
     void refreshDraftList();
+    void renameDestinationVoice(int row);
     static juce::String voiceName(const uint8_t* bytes);
     static bool readDecodedBank(const juce::File& file, std::array<uint8_t,3072>& dest, juce::String& error);
     void setEditorStatus(const juce::String& message);

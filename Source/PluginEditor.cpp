@@ -148,32 +148,7 @@ CX5MEditor::CX5MEditor(CX5MProcessor& p) : AudioProcessorEditor(&p), processor(p
     previousSource.onClick = [this] { stepSourceSelection(-1); };
     nextSource.onClick = [this] { stepSourceSelection(1); };
     addAndMakeVisible(renameSlot);
-    renameSlot.onClick = [this] {
-        const int row = draftList.getSelectedRow();
-        if (!juce::isPositiveAndBelow(row, 48)) { setEditorStatus("Select a destination slot to rename."); return; }
-        auto* dialog = new juce::AlertWindow("Rename destination voice", "CX5M voice names contain up to 7 ASCII characters.", juce::MessageBoxIconType::NoIcon);
-        dialog->addTextEditor("voiceName", voiceName(draftBank.data() + row * 64), "Voice name:");
-        dialog->addButton("RENAME", 1, juce::KeyPress(juce::KeyPress::returnKey));
-        dialog->addButton("CANCEL", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        juce::Component::SafePointer<CX5MEditor> safe(this);
-        dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe, dialog, row](int result) {
-            if (safe != nullptr && result == 1) {
-                const auto input = dialog->getTextEditorContents("voiceName");
-                bool valid = input.isNotEmpty() && input.length() <= 7;
-                for (int i = 0; i < input.length(); ++i) if (input[i] < 32 || input[i] > 126) valid = false;
-                if (!valid) { safe->setEditorStatus("Name must be 1-7 printable ASCII characters."); }
-                else {
-                    auto* record = safe->draftBank.data() + row * 64;
-                    for (int i = 0; i < 7; ++i) record[i] = static_cast<uint8_t>(i < input.length() ? input[i] : ' ');
-                    safe->markDraftDirty();
-                    safe->refreshDraftList();
-                    if (safe->auditionMode == AuditionMode::slot) safe->auditionSelectedSlot();
-                    safe->setEditorStatus("Renamed destination slot " + juce::String(row + 1) + " to " + input + ". Save BIN to keep changes.");
-                }
-            }
-            delete dialog;
-        }), false);
-    };
+    renameSlot.onClick = [this] { renameDestinationVoice(draftList.getSelectedRow()); };
     addAndMakeVisible(destinationBankLabel);
     destinationBankLabel.setColour(juce::Label::textColourId, juce::Colour(0xff80c8dc));
     destinationBankLabel.setJustificationType(juce::Justification::centredLeft);
@@ -866,4 +841,42 @@ bool CX5MEditor::keyPressed(const juce::KeyPress& key, juce::Component* originat
     if (code == juce::KeyPress::leftKey) { previousPatch.triggerClick(); return true; }
     if (code == juce::KeyPress::rightKey) { nextPatch.triggerClick(); return true; }
     return false;
+}
+
+void CX5MEditor::renameDestinationVoice(int row) {
+        if (!juce::isPositiveAndBelow(row, 48)) { setEditorStatus("Select a destination slot to rename."); return; }
+        auto* dialog = new juce::AlertWindow("Rename destination voice", "CX5M voice names contain up to 7 ASCII characters.", juce::MessageBoxIconType::NoIcon);
+        dialog->addTextEditor("voiceName", voiceName(draftBank.data() + row * 64), "Voice name:");
+        dialog->addButton("RENAME", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        dialog->addButton("CANCEL", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<CX5MEditor> safe(this);
+        if (auto* editor = dialog->getTextEditor("voiceName")) {
+            editor->onReturnKey = [dialog] { dialog->exitModalState(1); };
+            editor->onEscapeKey = [dialog] { dialog->exitModalState(0); };
+        }
+        dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe, dialog, row](int result) {
+            if (safe != nullptr && result == 1) {
+                const auto input = dialog->getTextEditorContents("voiceName");
+                bool valid = input.isNotEmpty() && input.length() <= 7;
+                for (int i = 0; i < input.length(); ++i) if (input[i] < 32 || input[i] > 126) valid = false;
+                if (!valid) { safe->setEditorStatus("Name must be 1-7 printable ASCII characters."); }
+                else {
+                    auto* record = safe->draftBank.data() + row * 64;
+                    for (int i = 0; i < 7; ++i) record[i] = static_cast<uint8_t>(i < input.length() ? input[i] : ' ');
+                    safe->markDraftDirty();
+                    safe->refreshDraftList();
+                    if (safe->auditionMode == AuditionMode::slot) safe->auditionSelectedSlot();
+                    safe->setEditorStatus("Renamed destination slot " + juce::String(row + 1) + " to " + input + ". Save BIN to keep changes.");
+                }
+            }
+            delete dialog;
+        }), false);
+        if (auto* editor = dialog->getTextEditor("voiceName")) {
+            editor->grabKeyboardFocus();
+            editor->selectAll();
+        }
+}
+
+void CX5MEditor::DraftListModel::listBoxItemDoubleClicked(int row, const juce::MouseEvent&) {
+    owner.renameDestinationVoice(row);
 }
