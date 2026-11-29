@@ -978,21 +978,44 @@ void CX5MEditor::editControl(int index,double value) {
 }
 void CX5MEditor::saveEditedVoice() {
     CX5MProcessor::EditVoice e; if(!processor.getEditVoice(e)) return;
-    auto* dialog=new juce::AlertWindow("Save edited voice", "Choose a destination slot to replace. Save the bank separately to keep the changes.", juce::MessageBoxIconType::QuestionIcon);
+    auto* dialog=new juce::AlertWindow("Save edited voice", "Choose a name and destination slot. Save the bank separately to keep the changes.", juce::MessageBoxIconType::NoIcon);
+    dialog->addTextEditor("voiceName", voiceName(e.value.data()), "Voice name (1-7 ASCII characters):");
     juce::StringArray slots;
     for(int i=0;i<48;++i) slots.add(juce::String(i+1)+"  "+voiceName(draftBank.data()+i*64));
     dialog->addComboBox("slot",slots,"Destination slot");
     dialog->getComboBoxComponent("slot")->setSelectedItemIndex(juce::jlimit(0,47,draftList.getSelectedRow()));
-    dialog->addButton("REPLACE",1); dialog->addButton("CANCEL",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    dialog->addButton("SAVE VOICE",1,juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("CANCEL",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    if(auto* editor=dialog->getTextEditor("voiceName")) {
+        editor->onReturnKey=[dialog] { dialog->exitModalState(1); };
+        editor->onEscapeKey=[dialog] { dialog->exitModalState(0); };
+    }
     juce::Component::SafePointer<CX5MEditor> safe(this);
     dialog->enterModalState(true,juce::ModalCallbackFunction::create([safe,dialog,e](int result) {
         if(safe==nullptr || result!=1) return;
         int row=dialog->getComboBoxComponent("slot")->getSelectedItemIndex();
         if(!juce::isPositiveAndBelow(row,48)) return;
-        std::copy(e.value.begin(),e.value.end(),safe->draftBank.begin()+row*64);
-        safe->markDraftDirty(); safe->refreshDraftList();
-        safe->bankEditorVisible=true; safe->showTab(false); safe->scanEditorSources();
-        safe->draftList.selectRow(row); safe->auditionSelectedSlot();
-        safe->setEditorStatus("Edited voice saved to destination slot "+juce::String(row+1)+". Save bank to keep it.");
+        const auto input=dialog->getTextEditorContents("voiceName");
+        bool valid=input.trim().isNotEmpty() && input.length()<=7;
+        for(int i=0;i<input.length();++i) if(input[i]<32 || input[i]>126) valid=false;
+        if(!valid) { safe->setEditorStatus("Name must be 1-7 printable ASCII characters. Voice not saved."); return; }
+        auto record=e.value;
+        for(int i=0;i<7;++i) record[i]=static_cast<uint8_t>(i<input.length()?input[i]:' ');
+        auto commit=[safe,row,record,input](int confirmed) {
+            if(safe==nullptr || confirmed==0) return;
+            std::copy(record.begin(),record.end(),safe->draftBank.begin()+row*64);
+            safe->markDraftDirty(); safe->refreshDraftList();
+            safe->bankEditorVisible=true; safe->showTab(false); safe->scanEditorSources();
+            safe->draftList.selectRow(row); safe->auditionSelectedSlot();
+            safe->setEditorStatus("Saved "+input+" to destination slot "+juce::String(row+1)+". Save bank to keep it.");
+        };
+        const auto* target=safe->draftBank.data()+row*64;
+        if(isEmptyVoice(target)) commit(1);
+        else juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon,
+            "Replace destination voice?", "Replace slot "+juce::String(row+1)+" ("+voiceName(target)+") with "+input+"?",
+            "REPLACE", "CANCEL", safe.getComponent(), juce::ModalCallbackFunction::create(commit));
     }),true);
+    if(auto* editor=dialog->getTextEditor("voiceName")) {
+        editor->grabKeyboardFocus(); editor->selectAll();
+    }
 }
